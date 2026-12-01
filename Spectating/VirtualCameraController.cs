@@ -115,12 +115,15 @@ namespace GameFramework.Spectating
             }
             
             float elapsedTime = 0f;
+            AnimationCurve? curve = transitionSettings.transitionCurve;
+            bool hasCurve = curve != null && curve.length > 0;
             while (elapsedTime < transitionDuration)
             {
                 elapsedTime += Time.deltaTime;
                 float t = Mathf.Clamp01(elapsedTime / transitionDuration);
+                float curvedT = hasCurve ? curve!.Evaluate(t) : t;
                 
-                _masterCamera.LerpFrom(fromCamera, cameraTarget, t);
+                _masterCamera.LerpFrom(fromCamera, cameraTarget, curvedT);
                 yield return null;
             }
             
