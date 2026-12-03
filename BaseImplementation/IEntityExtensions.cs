@@ -1,5 +1,6 @@
 #nullable enable
 
+using System.Collections.Generic;
 using AwesomeProjectionCoreUtils.Extensions;
 using GameFramework;
 using GameFramework.Bus;
@@ -15,13 +16,37 @@ namespace UnityGameFrameworkImplementations.Core
         {
             if (entity is Component component)
             {
-                var allComponents = component.GetComponentsInChildren<IEntityComponent>(true);
+                var allComponents = new List<IEntityComponent>();
+                var buffer = new List<IEntityComponent>();
+                CollectEntityComponents(component.transform, component.transform, allComponents, buffer);
+
                 foreach (var entityComponent in allComponents)
                 {
                     entityComponent.Entity = entity;
                 }
 
                 componentsContainer.RegisterComponents(allComponents);
+            }
+        }
+
+        private static void CollectEntityComponents(
+            Transform current,
+            Transform root,
+            List<IEntityComponent> results,
+            List<IEntityComponent> buffer)
+        {
+            if (current != root && current.TryGetComponent<IEntity>(out _))
+            {
+                return;
+            }
+
+            buffer.Clear();
+            current.GetComponents(buffer);
+            results.AddRange(buffer);
+
+            for (int i = 0; i < current.childCount; i++)
+            {
+                CollectEntityComponents(current.GetChild(i), root, results, buffer);
             }
         }
         
