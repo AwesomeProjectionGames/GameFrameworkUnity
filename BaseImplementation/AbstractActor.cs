@@ -8,9 +8,7 @@ using GameFramework.Dependencies;
 using GameFramework.Events;
 using GameFramework.Identification;
 using GameFramework.Persistence;
-using MemoryPack;
 using UnityEngine;
-using UnityGameFrameworkImplementations.BaseImplementation.Persistence;
 
 namespace UnityGameFrameworkImplementations.Core
 {
@@ -19,7 +17,6 @@ namespace UnityGameFrameworkImplementations.Core
     /// - Registers components in a container
     /// - Provides event bus and transform access
     /// - Handles owner changes and ownership events (providing abstract method to implement networking where needed)
-    /// - Handles full state snapshot capture and restoration via ISerializedObject and MemoryPack
     /// 
     /// No networking logic; just shared Actor functionality.
     /// </summary>
@@ -35,6 +32,8 @@ namespace UnityGameFrameworkImplementations.Core
         /// Whether this actor should be captured and restored by world persistence.
         /// </summary>
         public bool IsPersistent => persistent;
+
+        public void SetPersistent(bool value) => persistent = value;
 
         /// <summary>
         /// The path to load this actor's prefab from a Resources folder (without extension),
@@ -185,40 +184,5 @@ namespace UnityGameFrameworkImplementations.Core
             if (other == null) return false;
             return UUID == other.UUID;
         }
-
-        #region State Persistence (ISerializedObject via MemoryPack)
-        /// <summary>
-        /// Serializes the state of all sibling components implementing <see cref="ISerializedObject"/>
-        /// into a version-tolerant MemoryPack <see cref="EntityStateBlob"/> payload via <see cref="EntityStateSerializer"/>.
-        /// Excludes <c>this</c> to avoid recursion.
-        /// </summary>
-        public virtual byte[] Serialize()
-        {
-            return EntityStateSerializer.Serialize(ComponentsContainer, this);
-        }
-
-        /// <summary>
-        /// Deserializes and restores state to matching sibling <see cref="ISerializedObject"/> components
-        /// from a MemoryPack <see cref="EntityStateBlob"/> payload via <see cref="EntityStateSerializer"/>.
-        /// </summary>
-        public virtual void Deserialize(byte[] serializedData)
-        {
-            EntityStateSerializer.Deserialize(ComponentsContainer, serializedData, this);
-        }
-
-        /// <summary>
-        /// Executes Pass 2 reference linking (<see cref="ISerializedObjectLinker"/>) on all sibling components.
-        /// </summary>
-        public virtual void LinkSerializedReferences(IIDRegistry registry)
-        {
-            EntityStateSerializer.Link(ComponentsContainer, registry, this);
-        }
-
-        /// <inheritdoc />
-        public virtual void ResolveReferences(IIDRegistry registry)
-        {
-            LinkSerializedReferences(registry);
-        }
-        #endregion
     }
 }
