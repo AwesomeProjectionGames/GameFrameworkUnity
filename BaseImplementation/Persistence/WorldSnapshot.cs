@@ -17,7 +17,7 @@ namespace UnityGameFrameworkImplementations.BaseImplementation.Persistence
         public SnapshotHeader Header = new SnapshotHeader();
 
         /// <summary>
-        /// Serialized <see cref="EntityStateBlob"/> of the active GameMode entity (e.g., GlobalMissionManager).
+        /// Serialized <see cref="EntityStateSnapshot"/> of the active GameMode entity (e.g., GlobalMissionManager).
         /// </summary>
         [MemoryPackOrder(1)]
         public byte[] GameModeState = Array.Empty<byte>();
@@ -77,7 +77,7 @@ namespace UnityGameFrameworkImplementations.BaseImplementation.Persistence
         public Quaternion Rotation = Quaternion.identity;
 
         /// <summary>
-        /// Serialized <see cref="EntityStateBlob"/> produced by <see cref="EntityStateSerializer"/>.
+        /// Serialized <see cref="EntityStateSnapshot"/> produced by <see cref="EntityStateSerializer"/>.
         /// </summary>
         [MemoryPackOrder(5)]
         public byte[] State = Array.Empty<byte>();
@@ -94,26 +94,5 @@ namespace UnityGameFrameworkImplementations.BaseImplementation.Persistence
 
         [MemoryPackOrder(2)]
         public ActorSnapshot? Body;
-    }
-
-    /// <summary>
-    /// Version-tolerant container holding every sibling <see cref="GameFramework.Dependencies.ISerializedObject"/>
-    /// payload for a single entity, keyed by composite (TypeHash &lt;&lt; 4 | InstanceIndex).
-    /// </summary>
-    [MemoryPackable(GenerateType.VersionTolerant)]
-    public partial class EntityStateBlob
-    {
-        [MemoryPackOrder(0)]
-        public Dictionary<uint, ComponentBlob> Components = new Dictionary<uint, ComponentBlob>();
-    }
-
-    [MemoryPackable(GenerateType.VersionTolerant)]
-    public partial class ComponentBlob
-    {
-        [MemoryPackOrder(0)]
-        public ushort Version;
-
-        [MemoryPackOrder(1)]
-        public byte[] Data = Array.Empty<byte>();
     }
 }
