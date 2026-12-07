@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 
 using System;
 using System.Collections.Generic;
@@ -10,6 +10,7 @@ namespace UnityGameFrameworkImplementations.Communications
     {
         // Stores arrays of specific types (e.g., Key: typeof(IHealth) -> Value: IHealth[])
         private readonly Dictionary<Type, Array> _componentCache = new();
+        private readonly List<object> _allComponents = new();
 
         /// <summary>
         /// Analyzes the provided components and categorizes them by all their implemented interfaces and base types.
@@ -22,6 +23,9 @@ namespace UnityGameFrameworkImplementations.Communications
 
             foreach (var component in components)
             {
+                if (component == null) continue;
+                _allComponents.Add(component);
+
                 var assignableTypes = GetAssignableTypes(component.GetType());
 
                 foreach (var type in assignableTypes)
@@ -99,6 +103,11 @@ namespace UnityGameFrameworkImplementations.Communications
             }
 
             return Array.Empty<T>();
+        }
+
+        public IReadOnlyList<object> GetAllComponents()
+        {
+            return _allComponents;
         }
         #endregion
 
