@@ -2,154 +2,288 @@
 
 using System;
 using System.Collections.Generic;
-using AwesomeProjectionCoreUtils.Extensions;
+using System.Reflection;
 using GameFramework.Dependencies;
 using GameFramework.Identification;
+using GameFramework.Persistence;
 using MemoryPack;
 using UnityEngine;
 
 namespace UnityGameFrameworkImplementations.BaseImplementation.Persistence
 {
     /// <summary>
-    /// Shared O(1) aggregation helper used by both <see cref="UnityGameFrameworkImplementations.Core.AbstractActor"/>
-    /// and GameModes to serialize, deserialize, and link all sibling <see cref="ISerializedObject"/> components
-    /// registered in an <see cref="IComponentsContainer"/>.
-    ///
-    /// <para><b>Key Format:</b> 32-bit composite key = <c>(TypeHash &lt;&lt; 4) | (InstanceIndex &amp; 0x0F)</c>.
-    /// TypeHash uses <see cref="SerializedTypeIdAttribute"/> if present, falling back to
-    /// <see cref="TypeExtensions.GetDeterministicTypeHash"/>. Supports up to 16 sibling components of the same type.</para>
+    /// Cached reflection-based serializer that automatically discovers <see cref="IPersistentField"/> members
+    /// on every component in an <see cref="IComponentsContainer"/> and serializes them into a flat
+    /// <see cref="EntityStateSnapshot"/>. Eliminates boilerplate SaveData DTOs and manual serialization wiring.
     /// </summary>
     public static class EntityStateSerializer
     {
-        private static readonly Dictionary<Type, uint> KeyCache = new Dictionary<Type, uint>();
-
-        /// <summary>
-        /// Returns a deterministic 32-bit persistence key for <paramref name="type"/>, honoring
-        /// <see cref="SerializedTypeIdAttribute"/> when present.
-        /// </summary>
-        public static uint GetTypeKey(Type type)
+        private sealed class ComponentPlan
         {
-            if (type == null) throw new ArgumentNullException(nameof(type));
+            public readonly string TypeId;
+            public readonly FieldInfo[] Fields;
+            public readonly FieldInfo[] LinkerFields;
+            public readonly bool HasLifecycle;
 
-            if (KeyCache.TryGetValue(type, out uint cached))
+            public ComponentPlan(string typeId, FieldInfo[] fields, FieldInfo[] linkerFields, bool hasLifecycle)
             {
-                return cached;
+                TypeId = typeId;
+                Fields = fields;
+                LinkerFields = linkerFields;
+                HasLifecycle = hasLifecycle;
             }
-
-            var attr = (SerializedTypeIdAttribute?)Attribute.GetCustomAttribute(type, typeof(SerializedTypeIdAttribute), inherit: false);
-            uint key = attr != null ? attr.Id.GetDeterministicHashCode() : type.GetDeterministicTypeHash();
-            KeyCache[type] = key;
-            return key;
         }
 
-        /// <summary>
-        /// Captures every <see cref="ISerializedObject"/> in <paramref name="container"/> (excluding <paramref name="exclude"/>)
-        /// into a MemoryPack-serialized <see cref="EntityStateBlob"/>.
-        /// </summary>
-        public static byte[] Serialize(IComponentsContainer container, object? exclude = null)
-        {
-            var components = container.GetComponents<ISerializedObject>();
-            var typeCounts = new Dictionary<uint, uint>();
-            var blob = new EntityStateBlob
-            {
-                Components = new Dictionary<uint, ComponentBlob>(components.Count)
-            };
+        // Reflection plans are computed once per concrete component Type (null cached for non-persistent components).
+        private static readonly Dictionary<Type, ComponentPlan?> PlanCache = new();
 
-            for (int i = 0; i < components.Count; i++)
-            {
-                ISerializedObject comp = components[i];
-                if (ReferenceEquals(comp, exclude)) continue;
-
-                uint compositeKey = ComputeCompositeKey(comp.GetType(), typeCounts);
-                byte[] payload = comp.Serialize();
-                blob.Components[compositeKey] = new ComponentBlob
-                {
-                    Version = comp.SerializationVersion,
-                    Data = payload ?? Array.Empty<byte>()
-                };
-            }
-
-            return MemoryPackSerializer.Serialize(blob);
-        }
+        // Clear static cache on Play Mode entry so Enter Play Mode Options (Domain Reload disabled) never reuse stale plans.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetCache() => PlanCache.Clear();
 
         /// <summary>
-        /// Restores every matching <see cref="ISerializedObject"/> in <paramref name="container"/>
-        /// (excluding <paramref name="exclude"/>) from a MemoryPack-serialized <see cref="EntityStateBlob"/>.
-        /// Unknown keys in the blob are silently ignored (removed components); missing keys keep defaults (new components).
+        /// Captures every <see cref="IPersistentField"/> on <paramref name="container"/> (and optional <paramref name="rootComponent"/>)
+        /// into a MemoryPack-serialized <see cref="EntityStateSnapshot"/>. Returns an empty array if nothing was captured.
         /// </summary>
-        public static void Deserialize(IComponentsContainer container, byte[]? serializedData, object? exclude = null)
+        public static byte[] Capture(IComponentsContainer container, object? rootComponent = null)
         {
-            if (serializedData == null || serializedData.Length == 0) return;
+            var snapshot = new EntityStateSnapshot();
 
-            EntityStateBlob? blob = MemoryPackSerializer.Deserialize<EntityStateBlob>(serializedData);
-            if (blob?.Components == null || blob.Components.Count == 0) return;
-
-            var components = container.GetComponents<ISerializedObject>();
-            var typeCounts = new Dictionary<uint, uint>();
-
-            for (int i = 0; i < components.Count; i++)
+            foreach (object comp in EnumerateUniqueComponents(container, rootComponent))
             {
-                ISerializedObject comp = components[i];
-                if (ReferenceEquals(comp, exclude)) continue;
+                ComponentPlan? plan = GetOrBuildPlan(comp.GetType());
+                if (plan == null) continue;
 
-                uint compositeKey = ComputeCompositeKey(comp.GetType(), typeCounts);
-                if (blob.Components.TryGetValue(compositeKey, out ComponentBlob? compBlob) && compBlob != null)
+                Dictionary<string, byte[]>? fieldMap = null;
+                var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+
+                for (int i = 0; i < plan.Fields.Length; i++)
                 {
-                    try
+                    if (plan.Fields[i].GetValue(comp) is not IPersistentField field) continue;
+
+                    if (!seenKeys.Add(field.SaveKey))
                     {
-                        comp.Deserialize(compBlob.Data, compBlob.Version);
+                        Debug.LogError($"[EntityStateSerializer] Duplicate SaveKey '{field.SaveKey}' on {comp.GetType().Name}.");
+                        continue;
                     }
-                    catch (Exception ex)
-                    {
-                        Debug.LogError($"[{nameof(EntityStateSerializer)}] Failed to deserialize component '{comp.GetType().FullName}' (v{compBlob.Version}): {ex}");
-                    }
+
+                    byte[] payload = field.CaptureBytes();
+                    if (payload.Length == 0) continue;
+
+                    fieldMap ??= new Dictionary<string, byte[]>(StringComparer.Ordinal);
+                    fieldMap[field.SaveKey] = payload;
+                }
+
+                if (fieldMap != null)
+                {
+                    snapshot.Components[plan.TypeId] = fieldMap;
                 }
             }
+
+            return snapshot.Components.Count > 0
+                ? MemoryPackSerializer.Serialize(snapshot)
+                : Array.Empty<byte>();
         }
 
         /// <summary>
-        /// Executes Pass 2 (<see cref="ISerializedObjectLinker.ResolveReferences"/>) on every linker component
-        /// in <paramref name="container"/> (excluding <paramref name="exclude"/>).
+        /// Executes Pass 1 restoration on every persistent component in <paramref name="container"/>.
+        /// Fields are restored in ascending <see cref="IPersistentField.RestoreOrder"/>; keys missing from the snapshot
+        /// receive <see cref="Array.Empty{T}"/> so scene-placed actors reset any stale runtime state.
         /// </summary>
-        public static void Link(IComponentsContainer container, IIDRegistry registry, object? exclude = null)
+        public static void Restore(IComponentsContainer container, byte[]? data, object? rootComponent = null)
         {
-            var linkers = container.GetComponents<ISerializedObjectLinker>();
-            for (int i = 0; i < linkers.Count; i++)
+            EntityStateSnapshot? snapshot = null;
+            if (data is { Length: > 0 })
             {
-                ISerializedObjectLinker linker = linkers[i];
-                if (ReferenceEquals(linker, exclude)) continue;
-
                 try
                 {
-                    linker.ResolveReferences(registry);
+                    snapshot = MemoryPackSerializer.Deserialize<EntityStateSnapshot>(data);
                 }
-                catch (Exception ex)
+                catch (MemoryPackSerializationException ex)
                 {
-                    Debug.LogError($"[{nameof(EntityStateSerializer)}] Failed to link component '{linker.GetType().FullName}': {ex}");
+                    Debug.LogError($"[EntityStateSerializer] Failed to deserialize EntityStateSnapshot: {ex.Message}");
+                }
+            }
+
+            var orderedBuffer = new List<IPersistentField>(8);
+
+            foreach (object comp in EnumerateUniqueComponents(container, rootComponent))
+            {
+                ComponentPlan? plan = GetOrBuildPlan(comp.GetType());
+                if (plan == null) continue;
+
+                Dictionary<string, byte[]>? fieldMap = null;
+                snapshot?.Components.TryGetValue(plan.TypeId, out fieldMap);
+
+                var lifecycle = plan.HasLifecycle ? comp as IPersistentLifecycle : null;
+                lifecycle?.OnBeforeRestore();
+
+                orderedBuffer.Clear();
+                for (int i = 0; i < plan.Fields.Length; i++)
+                {
+                    if (plan.Fields[i].GetValue(comp) is IPersistentField field)
+                    {
+                        orderedBuffer.Add(field);
+                    }
+                }
+
+                orderedBuffer.Sort((a, b) => a.RestoreOrder.CompareTo(b.RestoreOrder));
+
+                for (int i = 0; i < orderedBuffer.Count; i++)
+                {
+                    IPersistentField field = orderedBuffer[i];
+                    byte[] payload = fieldMap != null && fieldMap.TryGetValue(field.SaveKey, out byte[] bytes)
+                        ? bytes
+                        : Array.Empty<byte>();
+
+                    // Isolate per-field schema mismatches so one refactored field never aborts loading the entire savegame.
+                    try
+                    {
+                        field.RestoreBytes(payload);
+                    }
+                    catch (MemoryPackSerializationException ex)
+                    {
+                        Debug.LogError($"[EntityStateSerializer] Failed to restore '{plan.TypeId}.{field.SaveKey}': {ex.Message}");
+                    }
+                }
+
+                lifecycle?.OnAfterRestore();
+            }
+        }
+
+        /// <summary>
+        /// Executes Pass 2 reference resolution (<see cref="IPersistentFieldLinker.ResolveReferences"/>) on every
+        /// linker field discovered in <paramref name="container"/> once all actors and UUIDs are present in <paramref name="registry"/>.
+        /// </summary>
+        public static void Link(IComponentsContainer container, IIDRegistry registry, object? rootComponent = null)
+        {
+            foreach (object comp in EnumerateUniqueComponents(container, rootComponent))
+            {
+                ComponentPlan? plan = GetOrBuildPlan(comp.GetType());
+                if (plan == null || plan.LinkerFields.Length == 0) continue;
+
+                for (int i = 0; i < plan.LinkerFields.Length; i++)
+                {
+                    if (plan.LinkerFields[i].GetValue(comp) is IPersistentFieldLinker linker)
+                    {
+                        try
+                        {
+                            linker.ResolveReferences(registry);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogError($"[EntityStateSerializer] Failed to link '{plan.TypeId}' on {comp.GetType().Name}: {ex}");
+                        }
+                    }
                 }
             }
         }
 
-        private static uint ComputeCompositeKey(Type type, Dictionary<uint, uint> typeCounts)
+        /// <summary>
+        /// Walks the full inheritance chain of <paramref name="type"/> up to <see cref="MonoBehaviour"/> / <see cref="object"/>
+        /// and returns every instance field assignable to <see cref="IPersistentField"/>.
+        /// </summary>
+        public static FieldInfo[] GetPersistentFields(Type type)
         {
-            uint typeHash = GetTypeKey(type);
-            uint instanceIndex = 0;
-            if (typeCounts.TryGetValue(typeHash, out uint count))
+            // Walk the full inheritance chain with DeclaredOnly because Type.GetFields() omits private fields declared on base classes.
+            var fields = new List<FieldInfo>();
+            Type? cursor = type;
+            while (cursor != null && cursor != typeof(MonoBehaviour) && cursor != typeof(object))
             {
-                instanceIndex = count;
-                typeCounts[typeHash] = count + 1;
-            }
-            else
-            {
-                typeCounts[typeHash] = 1;
+                FieldInfo[] declared = cursor.GetFields(
+                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+
+                for (int i = 0; i < declared.Length; i++)
+                {
+                    if (typeof(IPersistentField).IsAssignableFrom(declared[i].FieldType))
+                    {
+                        fields.Add(declared[i]);
+                    }
+                }
+                cursor = cursor.BaseType;
             }
 
-            if (instanceIndex >= 16)
+            return fields.Count > 0 ? fields.ToArray() : Array.Empty<FieldInfo>();
+        }
+
+        private static ComponentPlan? GetOrBuildPlan(Type type)
+        {
+            if (PlanCache.TryGetValue(type, out ComponentPlan? cached))
+                return cached;
+
+            FieldInfo[] fields = GetPersistentFields(type);
+            if (fields.Length == 0)
             {
-                Debug.LogWarning($"[{nameof(EntityStateSerializer)}] More than 16 sibling components of type '{type.FullName}' on one entity; key collision will occur.");
+                PlanCache[type] = null;
+                return null;
             }
 
-            return (typeHash << 4) | (instanceIndex & 0x0F);
+            string? typeId = ResolveSerializedTypeId(type);
+            if (string.IsNullOrWhiteSpace(typeId))
+            {
+                Debug.LogError(
+                    $"[EntityStateSerializer] '{type.Name}' declares {fields.Length} IPersistentField(s) " +
+                    $"but is missing [SerializedTypeId(\"...\")]. Persistence skipped for this component.");
+                PlanCache[type] = null;
+                return null;
+            }
+
+            var linkers = new List<FieldInfo>();
+            for (int i = 0; i < fields.Length; i++)
+            {
+                if (typeof(IPersistentFieldLinker).IsAssignableFrom(fields[i].FieldType))
+                {
+                    linkers.Add(fields[i]);
+                }
+            }
+
+            var plan = new ComponentPlan(
+                typeId!,
+                fields,
+                linkers.Count > 0 ? linkers.ToArray() : Array.Empty<FieldInfo>(),
+                typeof(IPersistentLifecycle).IsAssignableFrom(type));
+
+            PlanCache[type] = plan;
+            return plan;
+        }
+
+        /// <summary>
+        /// Resolves the most-derived <see cref="SerializedTypeIdAttribute"/> on <paramref name="type"/>
+        /// or its base classes up to <see cref="MonoBehaviour"/> / <see cref="object"/>.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="SerializedTypeIdAttribute"/> intentionally sets <c>Inherited = false</c> so Editor validation
+        /// (<c>TypeCache.GetTypesWithAttribute</c>) does not flag sibling concrete subclasses of an abstract persistent base
+        /// (e.g. <c>GlobalMissionManager</c>) as duplicate IDs. Walking <see cref="Type.BaseType"/> here lets concrete
+        /// subclasses inherit their base ID while still allowing a subclass to override it explicitly.
+        /// </remarks>
+        public static string? ResolveSerializedTypeId(Type type)
+        {
+            Type? cursor = type;
+            while (cursor != null && cursor != typeof(MonoBehaviour) && cursor != typeof(object))
+            {
+                var attr = cursor.GetCustomAttribute<SerializedTypeIdAttribute>(inherit: false);
+                if (attr != null && !string.IsNullOrWhiteSpace(attr.Id))
+                {
+                    return attr.Id;
+                }
+                cursor = cursor.BaseType;
+            }
+            return null;
+        }
+
+        private static IEnumerable<object> EnumerateUniqueComponents(IComponentsContainer container, object? rootComponent)
+        {
+            // Deduplicate because rootComponent (actor or GameMode) may also be registered inside its own ComponentsContainer.
+            var yielded = new HashSet<object>();
+            if (rootComponent != null && yielded.Add(rootComponent))
+                yield return rootComponent;
+
+            foreach (object comp in container.GetAllComponents())
+            {
+                if (comp != null && yielded.Add(comp))
+                    yield return comp;
+            }
         }
     }
 }
