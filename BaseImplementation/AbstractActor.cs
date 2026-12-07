@@ -7,6 +7,7 @@ using GameFramework;
 using GameFramework.Dependencies;
 using GameFramework.Events;
 using GameFramework.Identification;
+using GameFramework.Persistence;
 using MemoryPack;
 using UnityEngine;
 using UnityGameFrameworkImplementations.BaseImplementation.Persistence;
@@ -22,7 +23,7 @@ namespace UnityGameFrameworkImplementations.Core
     /// 
     /// No networking logic; just shared Actor functionality.
     /// </summary>
-    public abstract class AbstractActor : NetEntity, IActor, ISerializedObject
+    public abstract class AbstractActor : NetEntity, IPersistentActor
     {
         [HideInInspector]
         [SerializeField] private string resourcePath = "";
@@ -53,6 +54,38 @@ namespace UnityGameFrameworkImplementations.Core
         public event Action? OnOwnerChanged;
         
         protected IActor? _owner;
+
+        /// <summary>
+        /// When false (local/non-networked actors), <see cref="AbstractActor"/> registers and unregisters itself
+        /// with <see cref="IGameState"/> in <see cref="OnEnable"/> / <see cref="OnDisable"/> / <see cref="OnDestroy"/>.
+        /// Networked subclasses override this to return true and drive registration from network spawn/despawn.
+        /// </summary>
+        protected virtual bool UsesNetworkLifecycle => false;
+
+        protected virtual void OnEnable()
+        {
+            if (!UsesNetworkLifecycle)
+            {
+                this.GameMode()?.CurrentGameState?.RegisterActor(this);
+            }
+        }
+
+        protected virtual void OnDisable()
+        {
+            if (!UsesNetworkLifecycle)
+            {
+                this.GameMode()?.CurrentGameState?.UnregisterActor(this);
+            }
+        }
+
+        public override void OnDestroy()
+        {
+            if (!UsesNetworkLifecycle)
+            {
+                this.GameMode()?.CurrentGameState?.UnregisterActor(this);
+            }
+            base.OnDestroy();
+        }
         
         /// <summary>
         /// Try to add a new actor as a parent owner.
@@ -179,6 +212,12 @@ namespace UnityGameFrameworkImplementations.Core
         public virtual void LinkSerializedReferences(IIDRegistry registry)
         {
             EntityStateSerializer.Link(ComponentsContainer, registry, this);
+        }
+
+        /// <inheritdoc />
+        public virtual void ResolveReferences(IIDRegistry registry)
+        {
+            LinkSerializedReferences(registry);
         }
         #endregion
     }
