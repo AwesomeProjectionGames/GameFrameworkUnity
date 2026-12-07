@@ -9,6 +9,7 @@ using GameFramework.Events;
 using GameFramework.Identification;
 using MemoryPack;
 using UnityEngine;
+using UnityGameFrameworkImplementations.BaseImplementation.Persistence;
 
 namespace UnityGameFrameworkImplementations.Core
 {
@@ -25,6 +26,14 @@ namespace UnityGameFrameworkImplementations.Core
     {
         [HideInInspector]
         [SerializeField] private string resourcePath = "";
+
+        [Tooltip("If false, this actor is excluded from world savegame snapshots (e.g., transient VFX or helper actors).")]
+        [SerializeField] private bool persistent = true;
+
+        /// <summary>
+        /// Whether this actor should be captured and restored by world persistence.
+        /// </summary>
+        public bool IsPersistent => persistent;
 
         /// <summary>
         /// The path to load this actor's prefab from a Resources folder (without extension),
@@ -146,77 +155,30 @@ namespace UnityGameFrameworkImplementations.Core
 
         #region State Persistence (ISerializedObject via MemoryPack)
         /// <summary>
-        /// Serializes the state of all sibling components implementing ISerializedObject into a MemoryPack-serialized payload.
-        /// Format: Dictionary&lt;uint, byte[]&gt; where the 32-bit key composites:
-        /// - Upper 28 bits: TypeHash (deterministic hash of comp.GetType().FullName)
-        /// - Lower 4 bits: InstanceIndex (0..15, supporting up to 16 components of the same type)
+        /// Serializes the state of all sibling components implementing <see cref="ISerializedObject"/>
+        /// into a version-tolerant MemoryPack <see cref="EntityStateBlob"/> payload via <see cref="EntityStateSerializer"/>.
+        /// Excludes <c>this</c> to avoid recursion.
         /// </summary>
         public virtual byte[] Serialize()
         {
-            var components = ComponentsContainer.GetComponents<ISerializedObject>();
-            var typeCounts = new Dictionary<uint, uint>();
-            var stateDict = new Dictionary<uint, byte[]>(components.Count);
-
-            for (int i = 0; i < components.Count; i++)
-            {
-                var comp = components[i];
-                if (ReferenceEquals(comp, this)) continue;
-
-                uint typeHash = comp.GetType().GetDeterministicTypeHash();
-                uint instanceIndex = 0;
-                if (typeCounts.TryGetValue(typeHash, out uint count))
-                {
-                    instanceIndex = count;
-                    typeCounts[typeHash] = count + 1;
-                }
-                else
-                {
-                    typeCounts[typeHash] = 1;
-                }
-
-                uint compositeKey = (typeHash << 4) | (instanceIndex & 0x0F);
-                stateDict[compositeKey] = comp.Serialize();
-            }
-
-            return MemoryPackSerializer.Serialize(stateDict);
+            return EntityStateSerializer.Serialize(ComponentsContainer, this);
         }
 
         /// <summary>
-        /// Deserializes and restores state to matching ISerializedObject components from a MemoryPack-serialized payload.
-        /// Uses the same composite key (TypeHash 28-bit + InstanceIndex 4-bit) to support multiple components of the same type.
+        /// Deserializes and restores state to matching sibling <see cref="ISerializedObject"/> components
+        /// from a MemoryPack <see cref="EntityStateBlob"/> payload via <see cref="EntityStateSerializer"/>.
         /// </summary>
         public virtual void Deserialize(byte[] serializedData)
         {
-            if (serializedData == null || serializedData.Length == 0) return;
-            var stateDict = MemoryPackSerializer.Deserialize<Dictionary<uint, byte[]>>(serializedData);
-            if (stateDict == null) return;
+            EntityStateSerializer.Deserialize(ComponentsContainer, serializedData, this);
+        }
 
-            var components = ComponentsContainer.GetComponents<ISerializedObject>();
-            var typeCounts = new Dictionary<uint, uint>();
-
-            for (int i = 0; i < components.Count; i++)
-            {
-                var comp = components[i];
-                if (ReferenceEquals(comp, this)) continue;
-
-                uint typeHash = comp.GetType().GetDeterministicTypeHash();
-                uint instanceIndex = 0;
-                if (typeCounts.TryGetValue(typeHash, out uint count))
-                {
-                    instanceIndex = count;
-                    typeCounts[typeHash] = count + 1;
-                }
-                else
-                {
-                    typeCounts[typeHash] = 1;
-                }
-
-                uint compositeKey = (typeHash << 4) | (instanceIndex & 0x0F);
-                if (stateDict.TryGetValue(compositeKey, out byte[] componentBytes))
-                {
-                    comp.Deserialize(componentBytes);
-                }
-            }
+        /// <summary>
+        /// Executes Pass 2 reference linking (<see cref="ISerializedObjectLinker"/>) on all sibling components.
+        /// </summary>
+        public virtual void LinkSerializedReferences(IIDRegistry registry)
+        {
+            EntityStateSerializer.Link(ComponentsContainer, registry, this);
         }
         #endregion
     }
