@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 
 namespace UnityGameFrameworkImplementations.Reactive
 {
@@ -8,21 +8,33 @@ namespace UnityGameFrameworkImplementations.Reactive
     /// </summary>
     public class SimpleFloatSmoother : ValueConverter<float>
     {
+        [Tooltip("Interpolation speed used to smooth the incoming float value toward its target.")]
         [SerializeField] private float smoothingSpeed = 5f;
-        
+
+        [Tooltip("Curve evaluated on the smoothed value before notifying observers (linear by default).")]
+        [SerializeField] private AnimationCurve evaluationCurve = AnimationCurve.Linear(0f, 0f, 1f, 1f);
+
+        private float _rawValue;
         private float _targetValue;
-        
+
         protected override void OnObservedValueChanged(float newValue)
-        { 
+        {
             _targetValue = newValue;
         }
 
         private void Update()
         {
-            if (Mathf.Approximately(CurrentValue, _targetValue))
+            if (Mathf.Approximately(_rawValue, _targetValue))
                 return;
 
-            SetValue(Mathf.Lerp(CurrentValue, _targetValue, Time.deltaTime * smoothingSpeed));
+            _rawValue = Mathf.Lerp(_rawValue, _targetValue, Time.deltaTime * smoothingSpeed);
+            if (Mathf.Approximately(_rawValue, _targetValue))
+            {
+                _rawValue = _targetValue;
+            }
+
+            float evaluated = evaluationCurve != null ? evaluationCurve.Evaluate(_rawValue) : _rawValue;
+            SetValue(evaluated);
         }
     }
 }
