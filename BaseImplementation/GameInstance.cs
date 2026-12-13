@@ -1,4 +1,4 @@
-﻿#nullable enable
+#nullable enable
 
 using System.Collections.Generic;
 using UnityEngine;
@@ -57,6 +57,11 @@ namespace UnityGameFrameworkImplementations.Core
         /// <summary>
         /// Handles the DontDestroyOnLoad singleton logic.
         /// </summary>
+        private void Update()
+        {
+            DeferredEventBus.TickAll(Time.deltaTime);
+        }
+
         private void ManageSingleton()
         {
             if (Instance != null && Instance != this)

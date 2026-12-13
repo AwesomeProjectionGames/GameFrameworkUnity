@@ -1,7 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using GameFramework;
 using GameFramework.Bus;
+using UnityEngine;
 
 namespace UnityGameFrameworkImplementations.Communications
 {
@@ -17,6 +18,8 @@ namespace UnityGameFrameworkImplementations.Communications
         // ---------------------------------------------------------
         private interface IDeferredEventQueue
         {
+            bool IsDirty { get; set; }
+
             /// <summary>
             /// Flushes the queue and invokes the delegates found in the subscription map.
             /// </summary>
@@ -34,6 +37,7 @@ namespace UnityGameFrameworkImplementations.Communications
         private class DeferredEventQueue<T> : IDeferredEventQueue
         {
             private readonly Queue<T> _queue = new Queue<T>();
+            public bool IsDirty { get; set; }
 
             public void Enqueue(T item)
             {
@@ -95,14 +99,15 @@ namespace UnityGameFrameworkImplementations.Communications
         // Map Type -> Queue for fast lookup during Publish
         private readonly Dictionary<Type, IDeferredEventQueue> _queuesMap;
         
-        // List of Queues for safe iteration during Tick (Fixes the Exception)
-        private readonly List<IDeferredEventQueue> _queuesList;
+        // List of Queues that actually received events since the last Tick
+        private readonly List<IDeferredEventQueue> _dirtyQueues;
+        private bool _isScheduled;
 
         public DeferredEventBus(int initialCapacity = 16)
         {
             _subscriptions = new Dictionary<Type, Delegate>(initialCapacity);
             _queuesMap = new Dictionary<Type, IDeferredEventQueue>(initialCapacity);
-            _queuesList = new List<IDeferredEventQueue>(initialCapacity);
+            _dirtyQueues = new List<IDeferredEventQueue>(4);
         }
 
         public void Subscribe<T>(Action<T> handler)
@@ -136,51 +141,76 @@ namespace UnityGameFrameworkImplementations.Communications
             }
         }
 
+        private static readonly List<DeferredEventBus> DirtyBuses = new List<DeferredEventBus>(32);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticState() => DirtyBuses.Clear();
+
+        public static void TickAll(float deltaTime)
+        {
+            if (DirtyBuses.Count == 0) return;
+
+            for (int i = 0; i < DirtyBuses.Count; i++)
+            {
+                DirtyBuses[i].Tick(deltaTime);
+            }
+
+            DirtyBuses.Clear();
+        }
+
         public void Publish<T>(T eventItem)
         {
             var type = typeof(T);
 
-            // 1. Get or Create the specific queue
             if (!_queuesMap.TryGetValue(type, out var buffer))
             {
                 buffer = new DeferredEventQueue<T>();
                 _queuesMap[type] = buffer;
-                _queuesList.Add(buffer);
             }
 
-            // 2. Cast and Enqueue (No boxing required because DeferredEventQueue<T> knows the type)
             ((DeferredEventQueue<T>)buffer).Enqueue(eventItem);
+
+            if (!buffer.IsDirty)
+            {
+                buffer.IsDirty = true;
+                _dirtyQueues.Add(buffer);
+            }
+
+            if (!_isScheduled)
+            {
+                _isScheduled = true;
+                DirtyBuses.Add(this);
+            }
         }
 
         public void Clear()
         {
             _subscriptions.Clear();
-            
-            // Clear contents of queues
-            foreach(var queue in _queuesList)
+
+            foreach (var queue in _queuesMap.Values)
             {
+                queue.IsDirty = false;
                 queue.Clear();
             }
-            
-            // Clear the containers
+
             _queuesMap.Clear();
-            _queuesList.Clear();
+            _dirtyQueues.Clear();
+            _isScheduled = false;
         }
-        
-        /// <summary>
-        /// Call this once per frame (e.g., in MonoBehaviour.Update).
-        /// This processes all queued events.
-        /// </summary>
+
         public void Tick(float deltaTime)
         {
-            // A standard for-loop allows the collection size to grow during iteration.
-            // If a handler Publishes a NEW event type, _queuesList.Count increases,
-            // and the loop will simply continue to that new index in the same frame.
-            
-            for (int i = 0; i < _queuesList.Count; i++)
+            _isScheduled = false;
+            if (_dirtyQueues.Count == 0) return;
+
+            for (int i = 0; i < _dirtyQueues.Count; i++)
             {
-                _queuesList[i].Dispatch(_subscriptions);
+                var queue = _dirtyQueues[i];
+                queue.IsDirty = false;
+                queue.Dispatch(_subscriptions);
             }
+
+            _dirtyQueues.Clear();
         }
     }
 }

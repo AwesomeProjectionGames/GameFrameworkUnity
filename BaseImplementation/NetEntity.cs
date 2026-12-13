@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using GameFramework;
 using GameFramework.Bus;
 using GameFramework.Dependencies;
@@ -37,11 +37,6 @@ namespace UnityGameFrameworkImplementations.Core
         protected virtual void Start()
         {
             this.InjectEntityDependencies();
-        }
-
-        protected virtual void Update()
-        {
-            DeferredEventBus.Tick(Time.deltaTime);
         }
     }
 }
