@@ -1,4 +1,4 @@
-﻿using GameFramework.Dependencies;
+using GameFramework.Dependencies;
 using GameFramework.Events;
 using UnityEngine;
 
@@ -16,6 +16,12 @@ namespace GameFramework.Spectating
         {
             Entity.EventDispatcher.Subscribe<OnActorOwnedEvent>(OnActorOwned);
             Entity.EventDispatcher.Subscribe<OnActorUnownedEvent>(OnActorUnowned);
+
+            // Catch up if the actor was already owned before Start() (e.g., remote client OnNetworkSpawn)
+            if (Entity is IActor actor)
+            {
+                actor.Controller?.SpectateController?.Spectate(this);
+            }
         }
 
         private void OnDestroy()
