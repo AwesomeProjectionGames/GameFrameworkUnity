@@ -85,6 +85,7 @@ namespace UnityGameFrameworkImplementations.Core
         {
             yield return new ResourcesItemRegistry();
             yield return gameObject.AddComponent<UpdateDistributor>();
+            yield return gameObject.AddComponent<CoroutineRunner>();
         }
     }
 }
