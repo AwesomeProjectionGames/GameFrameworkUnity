@@ -4,6 +4,7 @@ A collection of systems that implement unified game interface from [Game Framewo
 ## Modules implemented
 - **BaseImplementation**: Core implementations of Game Framework interfaces for Unity, including base classes for actors, controllers, components, and other fundamental systems
   - Others systems can be used standalone without this package, but not the opposite.
+  - `NetBehaviour.DespawnOrDestroy()`: Uniformly despawns a spawned networked object (NGO / Mirror) or falls back to `Destroy(gameObject)` when unspawned or offline.
 - **Spectating**: A spectate system implementation for GameFramework. Provides controllers and components for managing spectating functionality (UIs elements of a certain actor) and camera management.
 - **Spawn Point**: An implementation of Spawn Points using the Game Framework interfaces.
 - **Effects**: Provides controllers and components for managing objects effects (gameplay / attributes) tied to actors and gameplay events.
